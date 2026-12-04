@@ -1,6 +1,19 @@
 Changelog
 ---------
 
+3.26.2 (unreleased)
+*******************
+
+Features:
+
+- Improve binding-time conflict diagnostics. ``data_key`` and ``attribute``
+  collisions now raise a `FieldConflictError <marshmallow.exceptions.FieldConflictError>`
+  (a ``ValueError`` subclass) that reports the conflicting fields, whether each
+  alias came from ``data_key``/``attribute`` or the field name, the affected
+  operation (``dump`` or ``load``), and fields that share the key but are
+  excluded by ``load_only``/``dump_only``. Structured diagnostics are available
+  on the exception's ``conflicts`` attribute.
+
 3.26.1 (2025-02-03)
 *******************
 

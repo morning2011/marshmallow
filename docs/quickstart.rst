@@ -528,6 +528,46 @@ If you are consuming and producing data that does not match your schema, you can
     # {'name': u'Mike',
     # 'email': 'foo@bar.com'}
 
+Colliding keys and attributes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Two fields may not share an external key while both are serialized, nor an
+internal attribute while both are deserialized. When such a collision is
+detected while the schema is bound, a
+`FieldConflictError <marshmallow.exceptions.FieldConflictError>` is raised. The
+error message lists the conflicting fields, whether the alias came from
+``data_key``/``attribute`` or the field name, and which operation is affected.
+The exception also exposes structured ``conflicts`` diagnostics, each holding
+the ``kind`` (``"data_key"`` or ``"attribute"``), the conflicting ``key``, the
+affected ``operation`` (``"dump"`` or ``"load"``), the involved fields
+(``sources``), and the fields that share the key but are excluded from the
+affected operation (``excluded_sources``).
+
+.. code-block:: python
+
+    class UserSchema(Schema):
+        name = fields.String()
+        display_name = fields.String(data_key="name")
+
+
+    UserSchema()
+    # FieldConflictError: The data_key argument ... data_key arguments: ['name']
+    # Conflict 1: data_key collision on external key 'name' affecting dump (serialization).
+    #   ...
+    #   Fields involved:
+    #     - field 'name': external key 'name' (implicit from field name), ...
+    #     - field 'display_name': external key 'name' (data_key='name'), ...
+
+Marking a field ``load_only=True`` or ``dump_only=True`` can resolve a
+conflict by removing it from the affected direction: a ``load_only`` field
+does not take part in ``data_key`` (dump) collisions, and a ``dump_only``
+field does not take part in ``attribute`` (load) collisions. As a result, a
+``load_only`` field and a ``dump_only`` field may share an external key, since
+each is active in only one direction. Fields that share the key but are
+excluded from the affected direction are still reported in
+``excluded_sources`` so that the relationship remains visible.
+
+
 
 .. _meta_options:
 

@@ -20,6 +20,7 @@ from marshmallow import (
     validates_schema,
 )
 from marshmallow.exceptions import (
+    FieldConflictError,
     RegistryError,
     StringNotCollectionError,
     ValidationError,
@@ -1310,6 +1311,147 @@ def test_attribute_collision(attribute):
     else:
         with pytest.raises(ValueError, match=attribute):
             MySchema()
+
+
+def test_data_key_conflict_diagnostic():
+    class MySchema(Schema):
+        f1 = fields.Raw()
+        f2 = fields.Raw(data_key="f1")
+        f3 = fields.Raw(data_key="y", load_only=True)
+        f4 = fields.Raw(data_key="y")
+        f5 = fields.Raw(data_key="y")
+
+    with pytest.raises(FieldConflictError) as excinfo:
+        MySchema()
+
+    error = excinfo.value
+    assert isinstance(error, ValueError)
+    assert error.field_names == ("f1", "f2", "f4", "f5")
+    assert len(error.conflicts) == 2
+
+    f1_conflict = error.conflicts[0]
+    assert f1_conflict.kind == "data_key"
+    assert f1_conflict.key == "f1"
+    assert f1_conflict.operation == "dump"
+    assert f1_conflict.field_names == ("f1", "f2")
+    assert f1_conflict.excluded_sources == ()
+    source_by_name = {s.field_name: s for s in f1_conflict.sources}
+    assert source_by_name["f1"].data_key is None
+    assert source_by_name["f1"].external_name == "f1"
+    assert source_by_name["f1"].internal_name == "f1"
+    assert source_by_name["f2"].data_key == "f1"
+    assert source_by_name["f2"].external_name == "f1"
+    assert source_by_name["f2"].internal_name == "f2"
+    assert source_by_name["f1"].direction.startswith("bidirectional")
+
+    y_conflict = error.conflicts[1]
+    assert y_conflict.key == "y"
+    assert y_conflict.field_names == ("f4", "f5")
+    assert [s.field_name for s in y_conflict.excluded_sources] == ["f3"]
+    assert "write-only" in y_conflict.excluded_sources[0].direction
+    assert "load_only=True" in y_conflict.describe()
+
+    message = str(error)
+    assert "The data_key argument" in message
+    assert "external key 'f1'" in message
+    assert "external key 'y'" in message
+    assert "field 'f1'" in message
+    assert "field 'f2'" in message
+    assert "field 'f4'" in message
+    assert "field 'f5'" in message
+
+
+def test_attribute_conflict_diagnostic():
+    class MySchema(Schema):
+        f1 = fields.Raw()
+        f2 = fields.Raw(attribute="f1")
+        f3 = fields.Raw(attribute="f1", dump_only=True)
+        f4 = fields.Raw(attribute="z", dump_only=True)
+        f5 = fields.Raw(attribute="z")
+        f6 = fields.Raw(attribute="z")
+
+    with pytest.raises(FieldConflictError) as excinfo:
+        MySchema()
+
+    error = excinfo.value
+    assert len(error.conflicts) == 2
+
+    f1_conflict = error.conflicts[0]
+    assert f1_conflict.kind == "attribute"
+    assert f1_conflict.key == "f1"
+    assert f1_conflict.operation == "load"
+    assert f1_conflict.field_names == ("f1", "f2")
+    assert [s.field_name for s in f1_conflict.excluded_sources] == ["f3"]
+    assert "read-only" in f1_conflict.excluded_sources[0].direction
+    source_by_name = {s.field_name: s for s in f1_conflict.sources}
+    assert source_by_name["f2"].attribute == "f1"
+    assert source_by_name["f2"].internal_name == "f1"
+    assert source_by_name["f2"].external_name == "f2"
+
+    z_conflict = error.conflicts[1]
+    assert z_conflict.key == "z"
+    assert z_conflict.field_names == ("f5", "f6")
+
+    message = str(error)
+    assert "The attribute argument" in message
+    assert "internal attribute 'f1'" in message
+    assert "dump_only=True" in message
+
+
+def test_data_key_and_attribute_conflicts_reported_together():
+    class MySchema(Schema):
+        f1 = fields.Raw()
+        f2 = fields.Raw(data_key="f1")
+        f3 = fields.Raw()
+        f4 = fields.Raw(attribute="f3")
+
+    with pytest.raises(FieldConflictError) as excinfo:
+        MySchema()
+
+    kinds = [conflict.kind for conflict in excinfo.value.conflicts]
+    assert kinds == ["data_key", "attribute"]
+    assert "The data_key argument" in str(excinfo.value)
+    assert "The attribute argument" in str(excinfo.value)
+
+
+def test_single_direction_shared_key_is_not_a_conflict():
+    class MySchema(Schema):
+        f1 = fields.Raw(data_key="shared", load_only=True)
+        f2 = fields.Raw(data_key="shared", dump_only=True)
+
+    # Only one field takes part in each direction: no conflict is reported and
+    # aliasing behavior is unchanged.
+    schema = MySchema()
+    assert schema.dump({"f2": 1}) == {"shared": 1}
+    assert schema.load({"shared": 2}) == {"f1": 2}
+
+
+def test_conflict_diagnostics_do_not_change_serialization():
+    class MySchema(Schema):
+        f1 = fields.Raw()
+        f2 = fields.Raw(attribute="f1", dump_only=True)
+
+    schema = MySchema()
+    # Dump-only field reads the same internal attribute but gets its own
+    # external key, so both fields appear in the output.
+    assert schema.dump({"f1": 42}) == {"f1": 42, "f2": 42}
+    # The dump-only field is skipped during load, so there is no load conflict.
+    # Its `f2` external key is not a valid load key, hence EXCLUDE.
+    assert schema.load({"f1": 43}, unknown=EXCLUDE) == {"f1": 43}
+
+
+def test_conflict_diagnostics_do_not_change_load_aliasing():
+    class MySchema(Schema):
+        f1 = fields.Raw()
+        f2 = fields.Raw(data_key="f1", load_only=True)
+
+    schema = MySchema()
+    # A single dump-active field and two load-active fields share the external
+    # key "f1". There is no data_key conflict because only one field dumps,
+    # and no attribute conflict because the two load-active fields write
+    # different internal attributes.
+    assert schema.dump({"f1": 42}) == {"f1": 42}
+    assert schema.load({"f1": 43}) == {"f1": 43, "f2": 43}
 
 
 class TestDeeplyNestedLoadOnly:
