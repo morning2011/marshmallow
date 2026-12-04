@@ -59,6 +59,25 @@ def _get_fields(attrs) -> list[tuple[str, Field]]:
     ]
 
 
+def _unwrap_nested_field(field_obj: Field) -> ma_fields.Nested | None:
+    """Return the `Nested` field wrapped by a container field, if any.
+
+    `List` and `Tuple` fields can embed a `Nested` field (possibly nested
+    inside further containers). Return the first `Nested` found so projection
+    queries can recurse into it. Return ``None`` for plain leaf fields.
+    """
+    if isinstance(field_obj, ma_fields.Nested):
+        return field_obj
+    inner = getattr(field_obj, "inner", None)
+    if inner is not None:
+        return _unwrap_nested_field(inner)
+    for tuple_field in getattr(field_obj, "tuple_fields", ()):
+        nested = _unwrap_nested_field(tuple_field)
+        if nested is not None:
+            return nested
+    return None
+
+
 # This function allows Schemas to inherit from non-Schema classes and ensures
 #   inheritance according to the MRO
 def _get_fields_by_mro(klass: SchemaMeta):
@@ -528,6 +547,112 @@ class Schema(base.SchemaABC, metaclass=SchemaMeta):
             "GeneratedMeta", (getattr(cls, "Meta", object),), {"register": False}
         )
         return type(name, (cls,), {**fields.copy(), "Meta": Meta})
+
+    ##### Field projection queries #####
+
+    def get_projection(
+        self,
+        *,
+        mode: str = "dump",
+    ) -> dict[str, Field | dict[str, typing.Any]]:
+        """Return the field projection actually applied by this schema instance.
+
+        The projection reflects every option that contributes to the read/write
+        tree of this particular instance: the constructor ``only`` and
+        ``exclude`` arguments (including dotted, nested paths), the
+        `class Meta <marshmallow.Schema.Meta>` ``fields``/``additional``/
+        ``exclude`` options, field inheritance and overrides, and the
+        ``load_only``/``dump_only`` flags. Nested `Nested <marshmallow.fields.Nested>`
+        fields are recursed into, so the returned structure mirrors the tree of
+        objects produced by `dump`/`load`, including projections propagated
+        through `List <marshmallow.fields.List>` and
+        `Tuple <marshmallow.fields.Tuple>` containers.
+
+        :param mode: Which projection to return. ``"dump"`` uses
+            :attr:`dump_fields` (the serialized tree, excluding
+            ``load_only`` fields) and ``"load"`` uses :attr:`load_fields`
+            (the deserialized tree, excluding ``dump_only`` fields).
+            Any other value raises a :exc:`ValueError`.
+        :return: An ordered dictionary mapping field names to either the bound
+            :class:`Field <marshmallow.fields.Field>` for a leaf field or, for a
+            nested field, a dictionary holding the nested schema's projection
+            under the ``"fields"`` key and the nested :class:`Field
+            <marshmallow.fields.Field>` under the ``"field"`` key. The order of
+            the keys matches the declaration order used when (de)serializing.
+
+        Two schema instances never share projection state: each instance builds
+        its projection from its own bound fields, so projecting one instance
+        cannot change the result returned by another instance, even when both
+        are built from the same schema class or nest the same schema instance.
+
+        .. versionadded:: 3.27.0
+        """
+        if mode not in ("dump", "load"):
+            raise ValueError(
+                f'Invalid projection mode {mode!r}. Valid modes are "dump" and "load".'
+            )
+        return self._build_projection(mode=mode)
+
+    def get_field_paths(self, *, mode: str = "dump") -> list[str]:
+        """Return the dotted paths of every field in the projection.
+
+        This is the flattened form of `get_projection`. A nested field yields
+        one path per leaf, joining the names with dots, mirroring the dotted
+        syntax accepted by the ``only`` and ``exclude`` parameters. The paths
+        are returned in declaration order.
+
+        :param mode: Same meaning as in `get_projection`: ``"dump"`` (default)
+            or ``"load"``.
+        :return: A list of dotted field paths for the leaf fields of this
+            schema instance's projection.
+
+        .. versionadded:: 3.27.0
+        """
+        if mode not in ("dump", "load"):
+            raise ValueError(
+                f'Invalid projection mode {mode!r}. Valid modes are "dump" and "load".'
+            )
+        return list(self._iter_field_paths(mode=mode))
+
+    def _build_projection(
+        self, *, mode: str
+    ) -> dict[str, Field | dict[str, typing.Any]]:
+        """Build the ordered projection tree for this instance."""
+        source = self.dump_fields if mode == "dump" else self.load_fields
+        projection = self.dict_class()
+        for field_name, field_obj in source.items():
+            nested_field = _unwrap_nested_field(field_obj)
+            if nested_field is None:
+                projection[field_name] = field_obj
+                continue
+            # Accessing ``.schema`` materializes the nested schema with the
+            # nested only/exclude options already applied. The cached schema is
+            # owned by this (deep-copied) field, so this stays per-instance.
+            nested_schema = nested_field.schema
+            projection[field_name] = self.dict_class(
+                field=field_obj,
+                fields=nested_schema._build_projection(mode=mode),  # noqa: SLF001
+            )
+        return projection
+
+    def _iter_field_paths(
+        self,
+        *,
+        mode: str,
+        _prefix: str = "",
+    ) -> typing.Iterator[str]:
+        """Yield dotted leaf paths of the projection in declaration order."""
+        source = self.dump_fields if mode == "dump" else self.load_fields
+        for field_name, field_obj in source.items():
+            path = f"{_prefix}{field_name}"
+            nested_field = _unwrap_nested_field(field_obj)
+            if nested_field is None:
+                yield path
+                continue
+            yield from nested_field.schema._iter_field_paths(  # noqa: SLF001
+                mode=mode,
+                _prefix=f"{path}.",
+            )
 
     ##### Override-able methods #####
 

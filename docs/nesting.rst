@@ -105,6 +105,49 @@ Dotted paths may be passed to ``only`` and ``exclude`` to specify nested attribu
     #     }
     # }
 
+Querying the resulting projection
+---------------------------------
+
+The field tree that a schema instance actually (de)serializes is shaped by
+``only`` and ``exclude`` (including the dotted paths above), the field order
+and inheritance of the schema, its `class Meta <marshmallow.Schema.Meta>`
+options, and any projections configured on its nested fields. Use
+`Schema.get_projection <marshmallow.Schema.get_projection>` to inspect that
+tree and `Schema.get_field_paths <marshmallow.Schema.get_field_paths>` for its
+flattened, dotted form:
+
+.. code-block:: python
+
+    schema = SiteSchema(only=("blog.author.email",))
+    schema.get_field_paths()
+    # ['blog.author.email']
+
+The projection is an ordered dictionary whose keys follow declaration order.
+Nested fields map to a dictionary with the nested field under ``"field"`` and
+the nested schema's own projection under ``"fields"``, so the structure can be
+walked recursively:
+
+.. code-block:: python
+
+    schema.get_projection()
+    # {
+    #     'blog': {
+    #         'field': <fields.Nested...>,
+    #         'fields': {
+    #             'author': {
+    #                 'field': <fields.Nested...>,
+    #                 'fields': {'email': <fields.Email...>},
+    #             }
+    #         },
+    #     }
+    # }
+
+Pass ``mode="load"`` to inspect the deserialization tree instead of the
+default serialization tree, which differs for ``load_only`` and
+``dump_only`` fields. Projections are always computed from the instance's own
+bound fields, so querying one schema instance never affects the projection of
+another instance of the same class.
+
 You can replace nested data with a single value (or flat list of values if ``many=True``) using the :class:`Pluck <marshmallow.fields.Pluck>` field.
 
 .. code-block:: python

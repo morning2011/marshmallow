@@ -1282,6 +1282,288 @@ def test_nested_lambda():
     }
 
 
+class TestProjection:
+    def _leaf_names(self, projection):
+        names = []
+
+        def walk(tree, prefix=""):
+            for name, value in tree.items():
+                if isinstance(value, dict) and "fields" in value:
+                    walk(value["fields"], prefix=f"{prefix}{name}.")
+                else:
+                    names.append(f"{prefix}{name}")
+
+        walk(projection)
+        return names
+
+    def test_get_projection_full_tree(self):
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+            bar = fields.Raw()
+
+        class ParentSchema(Schema):
+            bla = fields.Raw()
+            bli = fields.Raw()
+            blubb = fields.Nested(ChildSchema)
+
+        schema = ParentSchema()
+        projection = schema.get_projection()
+
+        assert list(projection) == ["bla", "bli", "blubb"]
+        assert projection["bla"] is schema.fields["bla"]
+        assert projection["bli"] is schema.fields["bli"]
+        nested = projection["blubb"]
+        assert nested["field"] is schema.fields["blubb"]
+        assert list(nested["fields"]) == ["foo", "bar"]
+        assert nested["fields"]["foo"] is (schema.fields["blubb"].schema.fields["foo"])
+
+    def test_get_projection_only_and_exclude(self):
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+            bar = fields.Raw()
+            baz = fields.Raw()
+
+        class ParentSchema(Schema):
+            bla = fields.Raw()
+            bli = fields.Raw()
+            blubb = fields.Nested(ChildSchema)
+
+        only_schema = ParentSchema(only=("bla", "blubb.foo", "blubb.bar"))
+        assert self._leaf_names(only_schema.get_projection()) == [
+            "bla",
+            "blubb.foo",
+            "blubb.bar",
+        ]
+
+        exclude_schema = ParentSchema(exclude=("bli", "blubb.baz"))
+        assert self._leaf_names(exclude_schema.get_projection()) == [
+            "bla",
+            "blubb.foo",
+            "blubb.bar",
+        ]
+
+        both_schema = ParentSchema(
+            only=("bla", "blubb.foo", "blubb.bar"),
+            exclude=("blubb.foo",),
+        )
+        assert self._leaf_names(both_schema.get_projection()) == [
+            "bla",
+            "blubb.bar",
+        ]
+
+    def test_get_field_paths_matches_projection(self):
+        class GrandChildSchema(Schema):
+            goo = fields.Raw()
+            gah = fields.Raw()
+            bah = fields.Raw()
+
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+            flubb = fields.Nested(GrandChildSchema)
+            items = fields.List(fields.Nested(GrandChildSchema))
+
+        class ParentSchema(Schema):
+            bla = fields.Raw()
+            blubb = fields.Nested(ChildSchema)
+
+        schema = ParentSchema(
+            only=(
+                "bla",
+                "blubb.foo",
+                "blubb.flubb.goo",
+                "blubb.flubb.gah",
+                "blubb.items.gah",
+            ),
+            exclude=("blubb.flubb.goo",),
+        )
+        assert schema.get_field_paths() == [
+            "bla",
+            "blubb.foo",
+            "blubb.flubb.gah",
+            "blubb.items.gah",
+        ]
+        assert schema.get_field_paths() == self._leaf_names(schema.get_projection())
+
+    def test_projection_preserves_declaration_order_with_inheritance(self):
+        class BaseSchema(Schema):
+            alpha = fields.Raw()
+            beta = fields.Raw()
+
+        class SubSchema(BaseSchema):
+            gamma = fields.Raw()
+            alpha = fields.Str()
+
+        schema = SubSchema()
+        projection = schema.get_projection()
+        assert list(projection) == ["alpha", "beta", "gamma"]
+        assert isinstance(projection["alpha"], fields.Str)
+
+    def test_projection_respects_meta_options(self):
+        class FieldsMetaSchema(Schema):
+            x = fields.Raw()
+            y = fields.Raw()
+            z = fields.Raw()
+
+            class Meta:
+                fields = ("x", "z")
+
+        assert list(FieldsMetaSchema().get_projection()) == ["x", "z"]
+
+        class ExcludeMetaSchema(Schema):
+            x = fields.Raw()
+            y = fields.Raw()
+
+            class Meta:
+                exclude = ("y",)
+
+        assert list(ExcludeMetaSchema().get_projection()) == ["x"]
+
+    def test_projection_dump_and_load_modes(self):
+        class ChildSchema(Schema):
+            secret = fields.Raw(load_only=True)
+            public = fields.Raw(dump_only=True)
+            shared = fields.Raw()
+
+        class ParentSchema(Schema):
+            kid = fields.Nested(ChildSchema)
+            write_only = fields.Raw(load_only=True)
+            read_only = fields.Raw(dump_only=True)
+
+        schema = ParentSchema()
+        assert schema.get_field_paths(mode="dump") == [
+            "kid.public",
+            "kid.shared",
+            "read_only",
+        ]
+        assert schema.get_field_paths(mode="load") == [
+            "kid.secret",
+            "kid.shared",
+            "write_only",
+        ]
+
+    def test_projection_invalid_mode(self):
+        class MySchema(Schema):
+            foo = fields.Raw()
+
+        with pytest.raises(ValueError, match="Invalid projection mode"):
+            MySchema().get_projection(mode="bogus")
+        with pytest.raises(ValueError, match="Invalid projection mode"):
+            MySchema().get_field_paths(mode=42)
+
+    def test_projection_instance_isolation(self):
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+            bar = fields.Raw()
+            baz = fields.Raw()
+
+        class ParentSchema(Schema):
+            kid = fields.Nested(ChildSchema)
+
+        first = ParentSchema(only=("kid.foo",))
+        second = ParentSchema(exclude=("kid.bar",))
+        third = ParentSchema()
+
+        first_paths = first.get_field_paths()
+        second_paths = second.get_field_paths()
+        third_paths = third.get_field_paths()
+
+        assert first_paths == ["kid.foo"]
+        assert second_paths == ["kid.foo", "kid.baz"]
+        assert third_paths == ["kid.foo", "kid.bar", "kid.baz"]
+
+        # Querying repeatedly, in any order, never mutates another instance.
+        for _ in range(3):
+            assert third.get_field_paths() == third_paths
+            assert first.get_field_paths() == first_paths
+            assert second.get_field_paths() == second_paths
+
+    def test_projection_isolation_with_shared_nested_instance(self):
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+            bar = fields.Raw()
+
+        shared = ChildSchema()
+
+        class OnlyParent(Schema):
+            kid = fields.Nested(shared, only=("foo",))
+
+        class ExcludeParent(Schema):
+            kid = fields.Nested(shared, exclude=("foo",))
+
+        class FullParent(Schema):
+            kid = fields.Nested(shared)
+
+        assert OnlyParent().get_field_paths() == ["kid.foo"]
+        assert ExcludeParent().get_field_paths() == ["kid.bar"]
+        assert FullParent().get_field_paths() == ["kid.foo", "kid.bar"]
+        # The originally shared instance keeps its full projection.
+        assert shared.get_field_paths() == ["foo", "bar"]
+
+    def test_projection_with_named_nested_schema(self):
+        class RegisteredChild(Schema):
+            a = fields.Raw()
+            b = fields.Raw()
+
+        class RegisteredParent(Schema):
+            kid = fields.Nested("RegisteredChild")
+
+        projected = RegisteredParent(only=("kid.a",))
+        assert projected.get_field_paths() == ["kid.a"]
+
+        full = RegisteredParent()
+        assert full.get_field_paths() == ["kid.a", "kid.b"]
+        # Re-querying the projected instance stays stable.
+        assert projected.get_field_paths() == ["kid.a"]
+
+    def test_projection_with_lambda_self_reference(self):
+        class NodeSchema(Schema):
+            id = fields.Int()
+            peer = fields.Nested(lambda: NodeSchema(only=("id",)))
+
+        schema = NodeSchema()
+        assert schema.get_field_paths() == ["id", "peer.id"]
+
+    def test_projection_with_pluck_and_containers(self):
+        class ArtistSchema(Schema):
+            id = fields.Int()
+            name = fields.Str()
+
+        class AlbumSchema(Schema):
+            artist = fields.Pluck(ArtistSchema, "id")
+            tags = fields.List(fields.Nested(ArtistSchema, only=("name",)))
+
+        schema = AlbumSchema()
+        assert schema.get_field_paths() == ["artist.id", "tags.name"]
+
+    def test_projection_matches_dumped_tree(self):
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+            bar = fields.Raw()
+            baz = fields.Raw()
+
+        class ParentSchema(Schema):
+            bla = fields.Raw()
+            kid = fields.Nested(ChildSchema)
+
+        schema = ParentSchema(only=("bla", "kid.bar"))
+        payload = {"bla": 1, "kid": {"foo": 2, "bar": 3, "baz": 4}}
+        assert schema.dump(payload) == {"bla": 1, "kid": {"bar": 3}}
+        assert schema.get_field_paths() == ["bla", "kid.bar"]
+
+    def test_projection_repeated_calls_are_stable(self):
+        class ChildSchema(Schema):
+            foo = fields.Raw()
+
+        class ParentSchema(Schema):
+            kid = fields.Nested(ChildSchema)
+
+        schema = ParentSchema(only=("kid.foo",))
+        first = schema.get_projection()
+        second = schema.get_projection()
+        assert first == second
+        assert first["kid"]["fields"] == second["kid"]["fields"]
+
+
 @pytest.mark.parametrize("data_key", ("f1", "f5", None))
 def test_data_key_collision(data_key):
     class MySchema(Schema):

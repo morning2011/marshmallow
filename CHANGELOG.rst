@@ -1,6 +1,19 @@
 Changelog
 ---------
 
+3.27.0 (unreleased)
+*******************
+
+Features:
+
+- Add `Schema.get_projection <marshmallow.Schema.get_projection>` and
+  `Schema.get_field_paths <marshmallow.Schema.get_field_paths>` to query the
+  actual field projection applied by a schema instance, including nested
+  projections produced by ``only``/``exclude`` dotted paths, declared field
+  order, inheritance and `class Meta <marshmallow.Schema.Meta>` options.
+  Projections are built per instance, so two schema instances always keep
+  independent projection trees.
+
 3.26.1 (2025-02-03)
 *******************
 
