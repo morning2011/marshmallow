@@ -1,6 +1,19 @@
 Changelog
 ---------
 
+3.27.0 (unreleased)
+*******************
+
+Features:
+
+- Add ``key_conflict`` parameter to `Mapping <marshmallow.fields.Mapping>` and
+  `Dict <marshmallow.fields.Dict>` to control handling of distinct input keys
+  that normalize to the same key. Supports ``"overwrite"`` (default, matching
+  previous behavior), ``"keep_first"``, and ``"error"``. With ``"error"``,
+  deserialization reports conflicts under the original input key in the
+  ``"key"`` error category, keeping them distinguishable from ``"value"``
+  errors of the same item.
+
 3.26.1 (2025-02-03)
 *******************
 

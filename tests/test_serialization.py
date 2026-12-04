@@ -13,6 +13,7 @@ import pytest
 
 from marshmallow import Schema, fields
 from marshmallow import missing as missing_
+from marshmallow.exceptions import ValidationError
 from marshmallow.warnings import (
     ChangedInMarshmallow4Warning,
     RemovedInMarshmallow4Warning,
@@ -497,6 +498,30 @@ class TestFieldSerialization:
     def test_structured_dict_key_value_serialize(self, user):
         user.various_data = {1: decimal.Decimal("1")}
         field = fields.Dict(keys=fields.Str, values=fields.Decimal)
+        assert field.serialize("various_data", user) == {"1": 1}
+
+    def test_dict_key_conflict_serialize_default_overwrites(self, user):
+        user.various_data = {1: "a", "1": "b"}
+        field = fields.Dict(keys=fields.Str)
+        assert field.serialize("various_data", user) == {"1": "b"}
+
+    def test_dict_key_conflict_serialize_keep_first(self, user):
+        user.various_data = {1: "a", "1": "b"}
+        field = fields.Dict(keys=fields.Str, key_conflict="keep_first")
+        assert field.serialize("various_data", user) == {"1": "a"}
+
+    def test_dict_key_conflict_serialize_error(self, user):
+        user.various_data = {1: "a", "1": "b"}
+        field = fields.Dict(keys=fields.Str, key_conflict="error")
+        with pytest.raises(ValidationError) as excinfo:
+            field.serialize("various_data", user)
+        assert excinfo.value.args[0] == "Multiple keys normalize to '1'."
+
+    def test_dict_key_conflict_serialize_keep_first_with_values(self, user):
+        user.various_data = {1: decimal.Decimal("1"), "1": decimal.Decimal("2")}
+        field = fields.Dict(
+            keys=fields.Str, values=fields.Decimal, key_conflict="keep_first"
+        )
         assert field.serialize("various_data", user) == {"1": 1}
 
     def test_url_field_serialize_none(self, user):

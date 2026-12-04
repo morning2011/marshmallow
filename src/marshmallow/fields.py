@@ -1574,6 +1574,14 @@ class Mapping(Field):
 
     :param keys: A field class or instance for dict keys.
     :param values: A field class or instance for dict values.
+    :param key_conflict: How to handle distinct input keys that normalize to the
+        same key after key (de)serialization. One of ``"overwrite"`` (the last
+        item wins; the default, matching historical behavior), ``"keep_first"``
+        (the first item wins, later duplicates are silently dropped), or
+        ``"error"`` (a validation error is raised). With ``"error"``,
+        deserialization errors are reported under the *original* input key in
+        the ``"key"`` error category, so key conflicts stay distinguishable
+        from ``"value"`` errors of the same item.
     :param kwargs: The same keyword arguments that :class:`Field` receives.
 
     .. note::
@@ -1584,17 +1592,28 @@ class Mapping(Field):
     .. versionchanged:: 3.24.0
         `Mapping <marshmallow.fields.Mapping>` should no longer be used as a field within a `Schema <marshmallow.Schema>`.
         Use `Dict <marshmallow.fields.Dict>` instead.
+    .. versionchanged:: 3.27.0
+        Add ``key_conflict`` parameter to control handling of key collisions
+        after key normalization.
     """
 
     mapping_type = dict
 
+    #: Valid values for the ``key_conflict`` parameter.
+    KEY_CONFLICT_STRATEGIES = ("overwrite", "keep_first", "error")
+
     #: Default error messages.
-    default_error_messages = {"invalid": "Not a valid mapping type."}
+    default_error_messages = {
+        "invalid": "Not a valid mapping type.",
+        "key_conflict": "Multiple keys normalize to {normalized_key!r}.",
+    }
 
     def __init__(
         self,
         keys: Field | type[Field] | None = None,
         values: Field | type[Field] | None = None,
+        *,
+        key_conflict: typing.Literal["overwrite", "keep_first", "error"] = "overwrite",
         **kwargs,
     ):
         if self.__class__ is Mapping:
@@ -1604,6 +1623,12 @@ class Mapping(Field):
                 stacklevel=2,
             )
         super().__init__(**kwargs)
+        if key_conflict not in self.KEY_CONFLICT_STRATEGIES:
+            raise ValueError(
+                f'"key_conflict" must be one of {self.KEY_CONFLICT_STRATEGIES}, '
+                f"got {key_conflict!r}."
+            )
+        self.key_conflict = key_conflict
         if keys is None:
             self.key_field = None
         else:
@@ -1651,9 +1676,19 @@ class Mapping(Field):
         if self.key_field is None:
             keys = {k: k for k in value}
         else:
-            keys = {
-                k: self.key_field._serialize(k, None, None, **kwargs) for k in value
-            }
+            keys = {}
+            seen_keys = {}
+            for k in value:
+                normalized = self.key_field._serialize(k, None, None, **kwargs)
+                if normalized in seen_keys and seen_keys[normalized] != k:
+                    if self.key_conflict == "error":
+                        raise self.make_error(
+                            "key_conflict", normalized_key=normalized
+                        )
+                    if self.key_conflict == "keep_first":
+                        continue
+                seen_keys[normalized] = k
+                keys[k] = normalized
 
         # Serialize values
         result = self.mapping_type()
@@ -1663,7 +1698,10 @@ class Mapping(Field):
                     result[keys[k]] = v
         else:
             for k, v in value.items():
-                result[keys[k]] = self.value_field._serialize(v, None, None, **kwargs)
+                if k in keys:
+                    result[keys[k]] = self.value_field._serialize(
+                        v, None, None, **kwargs
+                    )
 
         return result
 
@@ -1688,21 +1726,41 @@ class Mapping(Field):
 
         # Deserialize values
         result = self.mapping_type()
+        seen_keys = {}
+
+        def _target_key(key):
+            # Return the normalized key to store the item under,
+            # or `missing_` if the item should be skipped due to a key conflict.
+            normalized = keys[key]
+            if normalized in seen_keys and seen_keys[normalized] != key:
+                if self.key_conflict == "error":
+                    error = self.make_error("key_conflict", normalized_key=normalized)
+                    errors[key]["key"] = error.messages
+                    return missing_
+                if self.key_conflict == "keep_first":
+                    return missing_
+            else:
+                seen_keys[normalized] = key
+            return normalized
+
         if self.value_field is None:
             for k, v in value.items():
                 if k in keys:
-                    result[keys[k]] = v
+                    target = _target_key(k)
+                    if target is not missing_:
+                        result[target] = v
         else:
             for key, val in value.items():
+                target = _target_key(key) if key in keys else missing_
                 try:
                     deser_val = self.value_field.deserialize(val, **kwargs)
                 except ValidationError as error:
                     errors[key]["value"] = error.messages
-                    if error.valid_data is not None and key in keys:
-                        result[keys[key]] = error.valid_data
+                    if error.valid_data is not None and target is not missing_:
+                        result[target] = error.valid_data
                 else:
-                    if key in keys:
-                        result[keys[key]] = deser_val
+                    if target is not missing_:
+                        result[target] = deser_val
 
         if errors:
             raise ValidationError(errors, valid_data=result)

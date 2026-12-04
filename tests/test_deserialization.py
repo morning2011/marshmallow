@@ -939,6 +939,50 @@ class TestFieldDeserialization:
         }
         assert excinfo.value.valid_data == {}
 
+    def test_dict_key_conflict_default_overwrites(self):
+        # Default behavior is unchanged: the last item wins silently.
+        field = fields.Dict(keys=fields.Int, values=fields.Str)
+        assert field.deserialize({"1": "a", 1: "b"}) == {1: "b"}
+
+    def test_dict_key_conflict_keep_first(self):
+        field = fields.Dict(
+            keys=fields.Int, values=fields.Str, key_conflict="keep_first"
+        )
+        assert field.deserialize({"1": "a", 1: "b"}) == {1: "a"}
+
+    def test_dict_key_conflict_error(self):
+        field = fields.Dict(keys=fields.Int, values=fields.Str, key_conflict="error")
+        with pytest.raises(ValidationError) as excinfo:
+            field.deserialize({"1": "a", 1: "b"})
+        # The error is reported under the original input key, as a key problem
+        assert excinfo.value.args[0] == {1: {"key": ["Multiple keys normalize to 1."]}}
+        # The first item is kept as valid data
+        assert excinfo.value.valid_data == {1: "a"}
+
+    def test_dict_key_conflict_error_without_value_field(self):
+        field = fields.Dict(keys=fields.Int, key_conflict="error")
+        with pytest.raises(ValidationError) as excinfo:
+            field.deserialize({"1": "a", 1: "b"})
+        assert excinfo.value.args[0] == {1: {"key": ["Multiple keys normalize to 1."]}}
+        assert excinfo.value.valid_data == {1: "a"}
+
+    def test_dict_key_conflict_error_distinguishes_key_and_value_errors(self):
+        field = fields.Dict(keys=fields.Int, values=fields.Int, key_conflict="error")
+        with pytest.raises(ValidationError) as excinfo:
+            field.deserialize({"1": 5, 1: "notanum"})
+        # Key conflict and value error of the same item are reported separately
+        assert excinfo.value.args[0] == {
+            1: {
+                "key": ["Multiple keys normalize to 1."],
+                "value": ["Not a valid integer."],
+            }
+        }
+        assert excinfo.value.valid_data == {1: 5}
+
+    def test_dict_invalid_key_conflict_strategy(self):
+        with pytest.raises(ValueError, match='"key_conflict" must be one of'):
+            fields.Dict(keys=fields.Int, key_conflict="bogus")
+
     def test_url_field_deserialization(self):
         field = fields.Url()
         assert field.deserialize("https://duckduckgo.com") == "https://duckduckgo.com"
