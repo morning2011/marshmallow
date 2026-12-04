@@ -1,0 +1,173 @@
+
+==============================================================================
+P1. Binding target captured at Schema construction (Method)
+==============================================================================
+  field class: 'Method'
+  f.parent is s1: True
+  f.root is s1: True
+  f.name: 'calc'
+  captured target __self__ is s1: True
+  captured target func: 'MethodSchema.calc_value'
+  class _declared_fields holds SAME object as bound f?: False
+  class-level declared field parent: None
+  s1.declared_fields['calc'] is s1.fields['calc']: True
+  dump(single Obj): {'calc': 'calc:Alpha@schema60400'}
+  recorded call: ('method', 132615805360400, 132615805494880, 'Alpha')
+  output embeds schema id match: True
+  Function.serialize_func is plain_fn: True
+  Function parent is sf: True
+  FuncSchema dump: {'calc': 'fn:Beta'}
+  fn recorded: (132615804635952, 'Beta')
+
+==============================================================================
+P2. Per-instance field copies and sticky parent
+==============================================================================
+  CollisionSchema.fields keys: []
+  CollisionSchema._declared_fields keys: []
+  getattr(CollisionSchema, 'echo') is function?: True
+  [ok] CollisionSchema().dump(Obj('x')) -> {}
+  sa.fields is not sb.fields (dict): True
+  field objects distinct: True
+  fa target self is sa: True
+  fb target self is sb: True
+  class declared field untouched by instantiation: True
+
+==============================================================================
+P3. Batch input: many=True changes the object shape handed to fields
+==============================================================================
+  dump([o1,o2], many=True): [{'tag': 'One', 'fn_tag': 'f'}, {'tag': 'Two', 'fn_tag': 'f'}]
+  call sequence: [('method', 'Obj', 132615809644544, 'One'), ('fn', 'Obj', 132615809644544, 'One'), ('method', 'Obj', 132615809644496, 'Two'), ('fn', 'Obj', 132615809644496, 'Two')]
+  method saw element identities: True
+  Schema(many=True).dump([...]): [{'tag': 'C', 'fn_tag': 'f'}, {'tag': 'D', 'fn_tag': 'f'}]
+  tuple input: [{'tag': 'T1', 'fn_tag': 'f'}]
+  generator input: [{'tag': 'G0', 'fn_tag': 'f'}, {'tag': 'G1', 'fn_tag': 'f'}]
+  empty list: []
+  [ok] dump(None, many=True) -> {'tag': 'NONE-OBJ'}
+  Method received None? (many): True
+  [ok] dump(None) single -> {'tag': 'NONE-OBJ'}
+  Method received None (single)?: True
+  [RAISES TypeError] dump(Obj('x'), many=True) (Obj not iterable): 'Obj' object is not iterable
+
+==============================================================================
+P4. Batch deserialization: what computed deserialize callables receive
+==============================================================================
+  single load: {'name': 'a', 'doubled': 'X', 'ctxfn': 'CTX(q)'}
+  Method deserialize received (value only, no row dict): ('method-deser', "'x'", 'str')
+  Function 2-arg deserialize received context: {'k': 'v'}
+  load(rows, many=True): [{'name': 'a', 'doubled': 'X', 'ctxfn': 'CTX(q1)'}, {'name': 'b', 'doubled': 'Y', 'ctxfn': 'CTX(q2)'}]
+  method deser call order/values: [('method-deser', "'x'", 'str'), ('method-deser', "'y'", 'str')]
+  ctx seen per row: [{'k': 'v'}, {'k': 'v'}]
+  load row missing 'doubled': {'name': 'a'}
+  method called for missing key?: False
+  [RAISES ValidationError] load missing required Method: {'calc': ['Missing data for required field.']}
+  batch with bad row messages: {0: {'_schema': ['Invalid input type.']}, 1: {'_schema': ['Invalid input type.']}}
+  valid_data: [{}, {}, {'name': 'fine'}]
+  load(dict, many=True) messages: {'_schema': ['Invalid input type.']}
+  valid_data: []
+
+==============================================================================
+P5. Output-only configuration (serialize only => dump_only)
+==============================================================================
+  calc.dump_only/load_only: (True, False)
+  fn.dump_only/load_only: (True, False)
+  dump includes computed: {'name': 'out', 'calc': 'OUT', 'fn': 'out!'}
+  [RAISES ValidationError] load output-only fields default unknown=RAISE: {'calc': ['Unknown field.'], 'fn': ['Unknown field.']}
+  load unknown=EXCLUDE: {'name': 'x'}
+  load unknown=INCLUDE: {'name': 'x', 'calc': 'IN-CALC', 'fn': 'IN-FN'}
+  up flags (dump_only, load_only): (False, True)
+  dump(Obj) omits 'up': {'name': 'Z'}
+  load({'up':'ALEC'}): {'up': 'alec'}
+  BareMethod x flags: (False, False)
+  BareMethod.dump: {}
+  BareMethod.load({'x': 123}): {'x': 123}
+  BareFunction x flags: (False, False)
+  [RAISES TypeError] BareFunction.dump: None is not a callable object
+  [ok] BareFunction.load -> {'x': 123}
+  BareFunction.load({'x': 123}): {'x': 123}
+
+==============================================================================
+P6. Missing context: arity gate and the 'No context available' error
+==============================================================================
+  default schema.context: {}
+  dump 2-arg fn with empty context: {'only_ctx': 'C:None', 'one_arg': 'one(C)'}
+  context seen by fn: {}
+  [RAISES ValidationError] dump after schema.context=None: No context available for Function field 'only_ctx'
+  [RAISES AttributeError] standalone unbound 2-arg Function.serialize: 'NoneType' object has no attribute 'context'
+  constructor context warns categories: {'RemovedInMarshmallow4Warning'}
+  dump with constructor context: {'only_ctx': 'C:v1', 'one_arg': 'one(C)'}
+  after in-place mutation: {'only_ctx': 'C:v2', 'one_arg': 'one(C)'}
+  after context replacement: {'only_ctx': 'C:v3', 'one_arg': 'one(C)'}
+  reuse #1: {'label': 'first-A'}
+  reuse #2 (mutated context, new object): {'label': 'second-B'}
+  method context snapshots: [{'suffix': 'A'}, {'suffix': 'B'}]
+  field object stable across reuse: True
+  bound target stable across reuse: True
+
+==============================================================================
+P7. Instance reuse inside Nested(Schema instance): shared field objects
+==============================================================================
+  inner.context id: 132615799074752
+  Nested._schema before first use: None
+  Outer dump with Nested(inner instance): {'child': {'v': 'v=1'}}
+  cached nested copy y is not inner: True
+  y.context is inner.context (shallow-shared dict): True
+  y.declared_fields is inner.declared_fields: True
+  shared Method field object y.fields['v'] is inner.fields['v']: True
+  after Nested init, Method target __self__ is y (rebound): True
+  but field.parent remains original inner (sticky): True
+  inner_log last self id == id(y): True
+  [ok] inner.dump({'id': 99}) after Nested rebind -> {'v': 'v=99'}
+  inner.dump result: {'v': 'v=99'}
+  call ran on copy y? log self id matches y: True
+  after replacing inner.context, y.context is still old dict: True
+  inner.dump sees via rebound method (self=y) y.context: {'v': 'v=100'}
+  latest log context: {'x': 'A'}
+  ya is not yb: True
+  shared v target after full dump is yb (last bind): True
+  ya.fields['v'] is shared v: True
+  yb.fields['v'] is shared v: True
+  [ok] ya.dump({'id': 7}) after both nested bindings -> {'v': 'v=7'}
+  ya.dump actually executed method on: 'yb'
+  class-path nested type: 'InnerClass'
+  nested Method target self is nested schema itself: True
+  outer dump: {'child': {'v': 'class-inner-OBJ'}}
+
+==============================================================================
+P8. pre_dump(pass_many) can reshape the batch before fields run
+==============================================================================
+  reshaped batch dump: [{'item': 'wrapped-0'}, {'item': 'wrapped-1'}]
+  pre_dump saw original list length: ('pre_dump_many', 'list', 2)
+
+==============================================================================
+P9. ContextVar plumbing exists in this version?
+==============================================================================
+  package modules referencing contextvars/ContextVar: ['schema.py']
+  marshmallow exports experimental context?: False
+
+==============================================================================
+P10. Dump-time ValidationError from a computed callable propagates raw
+==============================================================================
+  [RAISES ValidationError] dump where Method raises ValidationError: computed boom
+  [RAISES ValidationError] dump where Function raises ValidationError: fn boom
+
+==============================================================================
+P11. Nested(instance) deserialize-method rebinding is symmetric
+==============================================================================
+  outer load: {'child': {'up': 'abc'}}
+  shared deserialize target rebound to copy yd: True
+  field.parent stays original inner_d: True
+  deser call ran on copy: True
+  [ok] inner_d.load({'up':'ZZZ'}) after rebind -> {'up': 'zzz'}
+  direct inner_d.load routed to copy yd?: True
+
+==============================================================================
+P12. Class-path Nested context timing vs top-level Function
+==============================================================================
+  first dump (nested lazy-creates child with current context dict): {'child': {'v': 'first'}, 'top': 'first'}
+  child.context is pc.context (same dict ref, class path): True
+  after parent context REPLACED: top-level fn sees: 'second'
+  after replacement: cached nested fn still sees old dict: 'first'
+  after in-place mutation of new dict: top sees: 'third'
+  nested still bound to old dict, unaffected: 'first'
+
+DONE
